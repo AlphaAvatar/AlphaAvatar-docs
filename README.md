@@ -72,9 +72,16 @@ repository links, `search.json` and `llms.txt`.
 - **Commits triggered and built.** A build takes each ref's latest commit when it starts, so it
   can include commits pushed after the one that triggered it. Publish records both: the commit
   it was started for, and the one `build.json` then names.
-- **Updates in quick succession.** The Docs site workflow cancels its run in progress; a Deploy
-  Hook request cancels the deployment an earlier request started from the same commit of this
-  repository; each build reads the content when it starts, so the last one has the latest.
+- **Updates in quick succession.** Two cancellations are not one. A new run of the Docs
+  site workflow, or of Publish in this repository, cancels the Actions run in progress, not a
+  Vercel build that run already requested. Vercel builds this project one deployment at a time,
+  in the order requested, and promotes each when it is ready: measured on 2026-11-29, a second
+  Deploy Hook request made while the first one's build ran was queued behind it, not cancelling
+  it, and both were promoted in turn. Each build reads the content when it starts, so the last
+  one has the latest, and an earlier build never replaces a later one. A run whose request is
+  still queued can end on the earlier request's deployment, then saying `Served` (step 3): which
+  request each deployment was built for, only Vercel's deployment records tell, and Publish holds
+  no Vercel credential to read them, by design.
 - **Retrying.** Actions → Publish → Run workflow, on `main`; optionally the main repository
   commit the build must include. It checks, triggers, waits for the new deployment and checks it
   as above.
