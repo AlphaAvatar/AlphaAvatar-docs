@@ -56,14 +56,13 @@ test('the Deploy Hook is posted, its URL never shown, and what Vercel accepted i
     if (String(input).startsWith(`${site.url}/build.json`)) return serving ? json(serving) : new Response('not found', { status: 404 })
     return String(input) === HOOK ? json({ job: { id: 'job-1', state: 'PENDING', createdAt: Date.parse('2026-11-28T12:00:00Z') } }) : new Response('', { status: 404 })
   }) as typeof globalThis.fetch
-  const io = { fetch, now: () => 0, say: (l: string) => void said.push(l) }
+  const io = { fetch, now: () => 0, sleep: async () => {}, say: (l: string) => void said.push(l) }
+  const posts = () => sent.filter((r) => r.method === 'POST')
   assert.deepEqual(await trigger(HOOK, io), { job: 'job-1', since: '2026-11-28T12:00:00.000Z', before: 'dpl_0' })
-  assert.deepEqual(sent.filter((r) => r.method === 'POST'), [{ url: HOOK, method: 'POST' }])
+  assert.deepEqual(posts(), [{ url: HOOK, method: 'POST' }])
   assert.match(said.join('\n'), /accepted Deploy Hook job `job-1` \(PENDING\) .*while the site served deployment `dpl_0`.*not yet deployed/)
-  // A site that names no deployment, or does not answer, is noted as such.
+  // A build.json that names no deployment is one made before build.json did: not named, still read.
   serving = build('s1', 'c1')
-  assert.equal((await trigger(HOOK, io)).before, null)
-  serving = undefined
   assert.equal((await trigger(HOOK, io)).before, null)
   await assert.rejects(trigger(`${HOOK}-gone`, io), (e: Error) => /answered 404/.test(e.message) && !e.message.includes('synthetic-hook-key'))
   assert.ok(!said.join('\n').includes('synthetic-hook-key'))
@@ -80,13 +79,33 @@ test('the wait ends once the site serves the site commit and the content commit 
   assert.equal((await wait(WANT, world([build('s2', 'c2')], HISTORY).io)).site, 's2')
 })
 
-test("a Deploy Hook's request is answered by another deployment than the one served when it was accepted, even where that one already serves the commits wanted", async () => {
-  // The site already serves what is wanted; the request's build is served two polls later.
+test('a site that does not answer before the request is read again, and without an answer nothing is posted', async () => {
+  // It does not answer, then answers with nothing it can read, then with its build.json.
+  const answers = [new Response('', { status: 503 }), new Response('<html>', { status: 200 }), json(build('s1', 'c1', 'dpl_0'))]
+  const sent: string[] = []
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    sent.push(`${init?.method ?? 'GET'} ${String(input).split('?')[0]}`)
+    if (String(input).startsWith(`${site.url}/build.json`)) return answers.shift() ?? new Response('', { status: 503 })
+    return json({ job: { id: 'job-1', state: 'PENDING', createdAt: 0 } })
+  }) as typeof globalThis.fetch
+  const io = { fetch, now: () => 0, sleep: async () => {}, say: () => {} }
+  assert.equal((await trigger(HOOK, io)).before, 'dpl_0')
+  assert.deepEqual(sent, [`GET ${site.url}/build.json`, `GET ${site.url}/build.json`, `GET ${site.url}/build.json`, `POST ${HOOK}`])
+  // Never answering: no "none before" for the request to be told from, so no request.
+  sent.length = 0
+  await assert.rejects(trigger(HOOK, io), /did not answer in 3 tries: .*nothing was triggered/)
+  assert.deepEqual(sent, Array(3).fill(`GET ${site.url}/build.json`))
+})
+
+test("a Deploy Hook's request is answered by another deployment than the one served before it, said to serve the content wanted, never to be the request's own build", async () => {
+  // The site already serves what is wanted; another deployment is served two polls later. It may
+  // be the request's, or one in flight before it: nothing here tells them apart.
   const w = world([build('s2', 'c2', 'dpl_0'), build('s2', 'c2', 'dpl_0'), build('s2', 'c2', 'dpl_1')], HISTORY)
   const live = await wait({ ...WANT, before: 'dpl_0' }, w.io)
   assert.equal(live.deployment, 'dpl_1')
   assert.equal(w.polls(), 3)
-  assert.match(w.said.at(-1)!, /^Deployed: .*, in deployment `dpl_1`, not the one served when Vercel accepted the request \(`dpl_0`\)\.$/)
+  assert.match(w.said.at(-1)!, /^Served: .*, in deployment `dpl_1`, another than the one served before the request \(`dpl_0`\)\. Which request it was built for, and whether the request's own build is done, only Vercel's records/)
+  assert.ok(!w.said.some((l) => l.startsWith('Deployed')))
   // Where none was named then, the first deployment named answers it.
   const unnamed = world([build('s2', 'c2'), build('s2', 'c2', 'dpl_1')], HISTORY)
   assert.equal((await wait({ ...WANT, before: null }, unnamed.io)).deployment, 'dpl_1')
@@ -96,7 +115,7 @@ test("a Deploy Hook's request is answered by another deployment than the one ser
   // A request whose build is never served fails, even with the commits wanted served.
   await assert.rejects(
     wait({ ...WANT, before: 'dpl_0' }, world([build('s2', 'c2', 'dpl_0')], HISTORY).io, 1),
-    /still serves site s2, dev\/v0\.7\.0 c2 \(deployment dpl_0\), not .* in another deployment than dpl_0 served when the request was accepted/,
+    /still serves site s2, dev\/v0\.7\.0 c2 \(deployment dpl_0\), not .* in another deployment than dpl_0 served before the request/,
   )
 })
 

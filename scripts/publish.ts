@@ -5,14 +5,17 @@
 //
 //   tsx scripts/publish.ts trigger      POST DOCS_DEPLOY_HOOK_URL, the Vercel Deploy Hook of the
 //                                       production branch; never shows the URL. Notes the
-//                                       deployment the site served then (BEFORE; `none` if unnamed)
+//                                       deployment the site serves first (BEFORE; `unnamed` if
+//                                       its build.json names none), and posts nothing without it
 //   tsx scripts/publish.ts wait SITE REF CONTENT SINCE FILE [BEFORE]
 //                                       wait until build.json at the site says this repository's
 //                                       commit SITE or a later one, and for REF the main
 //                                       repository's commit CONTENT or a later one, and, given
 //                                       BEFORE, another deployment than BEFORE; write it to FILE.
 //                                       Fail after WAIT_MINUTES (30), saying which production
-//                                       deployments Vercel reported failed meanwhile.
+//                                       deployments Vercel reported failed meanwhile. Which
+//                                       request a deployment was built for is never said: only
+//                                       Vercel's own records tell, and Publish does not read them.
 //   tsx scripts/publish.ts checkout SHA this checkout moved to commit SHA, fetched first
 //   tsx scripts/publish.ts pin FILE DIR a repository at DIR whose refs are the commits FILE names,
 //                                       to build out/ from exactly them (ALPHAAVATAR_SOURCE=DIR)
@@ -41,22 +44,32 @@ const io: Io = {
 
 const output = (name: string, value: string) => process.env.GITHUB_OUTPUT && appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`)
 
-// The build.json the site serves, if it answers.
+// The build.json the site serves, if it answers with one.
 async function served(fetch: Io['fetch'], now: Io['now']) {
   const response = await fetch(`${site.url}/build.json?at=${now()}`, { cache: 'no-store' }).catch(() => undefined)
-  return response?.ok ? ((await response.json()) as Build) : undefined
+  return response?.ok ? ((await response.json().catch(() => undefined)) as Build | undefined) : undefined
 }
 
-// The deployment served when the request is made is noted first: the build the request starts is
-// another one, even where that one already serves the commits wanted.
-export async function trigger(hook: string | undefined, { fetch, now, say }: Pick<Io, 'fetch' | 'now' | 'say'> = io) {
+// The deployment the site serves before the request (null: its build.json names none), read again
+// while the site does not answer. The wait tells a later deployment from it, so without it the
+// request is not made.
+async function servedBefore({ fetch, now, sleep }: Pick<Io, 'fetch' | 'now' | 'sleep'>, tries = 3) {
+  for (let i = 1; ; i++) {
+    const live = await served(fetch, now)
+    if (live) return live.deployment ?? null
+    if (i === tries) throw new Error(`${site.url}/build.json did not answer in ${tries} tries: a deployment after the request could not be told from the one before it, so nothing was triggered`)
+    await sleep(10_000)
+  }
+}
+
+export async function trigger(hook: string | undefined, { fetch, now, sleep, say }: Pick<Io, 'fetch' | 'now' | 'sleep' | 'say'> = io) {
   if (!hook) throw new Error('DOCS_DEPLOY_HOOK_URL is not set: add the Deploy Hook URL as an Actions secret of this repository')
-  const before = (await served(fetch, now))?.deployment ?? null
+  const before = await servedBefore({ fetch, now, sleep })
   const response = await fetch(hook, { method: 'POST' })
   if (!response.ok) throw new Error(`the Deploy Hook answered ${response.status}: nothing was triggered`)
   const { job } = (await response.json()) as { job: { id: string; state: string; createdAt: number } }
   const at = new Date(job.createdAt).toISOString()
-  say(`Vercel accepted Deploy Hook job \`${job.id}\` (${job.state}) at ${at}, while the site served ${before ? `deployment \`${before}\`` : 'no deployment it names'}: a production build of this repository's main branch, not yet deployed.`)
+  say(`Vercel accepted Deploy Hook job \`${job.id}\` (${job.state}) at ${at}, while the site served ${before ? `deployment \`${before}\`` : 'a deployment its build.json does not name'}: a production build of this repository's main branch, not yet deployed.`)
   return { job: job.id, since: at, before }
 }
 
@@ -93,8 +106,10 @@ async function failures(api: ReturnType<typeof github>, want: { site: string; si
   return found
 }
 
-// `before`, for a Deploy Hook's request: the deployment served when it was accepted (null: none
-// named), which does not answer it.
+// `before`, for a Deploy Hook's request: the deployment served before it (null: one not named),
+// which does not answer it. Nor does a later one prove the request's own build done: a deployment
+// started otherwise (a push, another request) looks the same here, so it is said to serve the
+// content wanted, not to be the request's.
 export async function wait(want: { site: string; ref: string; content: string; since: string; before?: string | null }, { fetch, sleep, now, say }: Io = io, minutes = Number(process.env.WAIT_MINUTES || 30)) {
   const api = github(fetch)
   const until = now() + minutes * 60_000
@@ -108,9 +123,9 @@ export async function wait(want: { site: string; ref: string; content: string; s
     if (serving !== seen) say(`${new Date(now()).toISOString()}: ${site.url} serves ${(seen = serving)}`)
     const fresh = !requested || (!!live?.deployment && live.deployment !== want.before)
     if (fresh && live?.site && content && (await reaches(api, SITE_REPOSITORY, want.site, live.site)) && (await reaches(api, site.repository, want.content, content))) {
-      const by = live.deployment ? `, in deployment \`${live.deployment}\`` : ''
-      const after = requested ? `, not the one served when Vercel accepted the request (${want.before ? `\`${want.before}\`` : 'none named'})` : ''
-      say(`Deployed: ${site.url} serves this repository at \`${live.site}\` and ${want.ref} at \`${content}\`, which includes \`${want.content}\`${by}${after}.`)
+      const what = `this repository at \`${live.site}\` and ${want.ref} at \`${content}\`, which includes \`${want.content}\`${live.deployment ? `, in deployment \`${live.deployment}\`` : ''}`
+      if (!requested) say(`Deployed: ${site.url} serves ${what}.`)
+      else say(`Served: ${site.url} serves ${what}, another than the one served before the request (${want.before ? `\`${want.before}\`` : 'unnamed'}). Which request it was built for, and whether the request's own build is done, only Vercel's records of its deployments tell.`)
       return live
     }
     for (const failure of await failures(api, want)) {
@@ -120,7 +135,7 @@ export async function wait(want: { site: string; ref: string; content: string; s
     }
     if (now() >= until) {
       const why = noted.size ? `; failed meanwhile: ${[...noted].join('; ')}` : ''
-      const after = requested ? ` in another deployment than ${want.before ?? 'the unnamed one'} served when the request was accepted` : ''
+      const after = requested ? ` in another deployment than ${want.before ?? 'the unnamed one'} served before the request` : ''
       throw new Error(`after ${minutes} minutes ${site.url} still serves ${serving}, not ${want.ref} ${want.content.slice(0, 7)} or later from site ${want.site.slice(0, 7)} or later${after}: the build failed, was cancelled or is still queued (${DEPLOYMENTS})${why}`)
     }
     await sleep(20_000)
@@ -160,10 +175,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (command === 'trigger') {
       const { since, before } = await trigger(process.env.DOCS_DEPLOY_HOOK_URL)
       output('since', since)
-      output('before', before ?? 'none')
+      output('before', before ?? 'unnamed')
     } else if (command === 'wait') {
       const [siteCommit, ref, content, since, file, before] = args
-      const live = await wait({ site: siteCommit, ref, content, since, before: before ? (before === 'none' ? null : before) : undefined })
+      const live = await wait({ site: siteCommit, ref, content, since, before: before ? (before === 'unnamed' ? null : before) : undefined })
       writeFileSync(file, JSON.stringify(live, null, 2) + '\n')
       output('site', live.site!)
       output('deployment', live.deployment ?? '')

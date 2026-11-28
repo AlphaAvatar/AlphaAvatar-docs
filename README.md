@@ -51,11 +51,14 @@ repository links, `search.json` and `llms.txt`.
   (`.github/workflows/publish.yml`, `scripts/publish.ts`):
   1. checks the main repository's documentation (`scripts/docs/check_docs.py`) at the pushed
      commit, and stops there on a problem;
-  2. posts the Vercel Deploy Hook of `main` (secret `DOCS_DEPLOY_HOOK_URL`) and records the job
-     Vercel accepted, which is not yet a deployment, and the deployment the site served then;
+  2. reads the deployment the site serves (`build.json`, up to three tries; without it nothing is
+     posted), posts the Vercel Deploy Hook of `main` (secret `DOCS_DEPLOY_HOOK_URL`) and records
+     the job Vercel accepted, which is not yet a deployment;
   3. waits until `build.json` names another deployment than that one, `main` or a later commit,
      and the pushed commit or a later one, or fails after 30 minutes: a site that already served
-     those commits does not answer the request. It says which production deployments Vercel reports failed
+     those commits does not answer the request. It then says the site serves them, never that the
+     request's own build is done: a deployment started otherwise (a push, another request) looks
+     the same, and only Vercel's records of its deployments say what started each. It says which production deployments Vercel reports failed
      meanwhile, but does not take one for its own: GitHub's record of a deployment names its
      commit, not what started it;
   4. fetches and checks out the site commit the site serves, builds `out/` as that deployment
