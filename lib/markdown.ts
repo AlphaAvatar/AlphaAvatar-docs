@@ -13,7 +13,7 @@ import { unified } from 'unified'
 import { visit } from 'unist-util-visit'
 import { site } from '../site.config'
 import type { Doc } from './manifest'
-import { assetHref, pageByKey, pageHref, repoHref, sourceHref, type DocPage, type Version } from './site'
+import { assetHref, pageByKey, pageHref, partsOf, repoHref, sourceHref, type DocPage, type Version } from './site'
 import { recordings, terminalLines, terminalText, type Run } from './terminal'
 
 // One parse of a source file gives every representation of it: the HTML tree, the Markdown
@@ -82,6 +82,14 @@ export function anchorMap(v: Version, from: Doc, to: Doc): Record<string, string
   for (const id of outline(v, from).ids) {
     const at = anchorIn(v, from, id, to)
     if (at !== id) map[id] = at ?? ''
+  }
+  // A Roadmap's page holds its milestone files' places too.
+  for (const part of partsOf(v, from)) {
+    const headings = outline(v, part).headings
+    partIds(part.part!.milestone, headings).forEach((id, i) => {
+      const at = partAnchor(v, part, headings[i].id, to)
+      if (at !== id) map[id] = at ?? ''
+    })
   }
   return map
 }
@@ -154,6 +162,24 @@ export function anchorIn(v: Version, named: Doc, id: string, doc: Doc): string |
   return at >= 0 && same ? target.headings[at].id : undefined
 }
 
+// A Roadmap's milestone files share its page, so each heading's id there is its file's: the `#`
+// heading's is the milestone, any other's the milestone and the heading's own id.
+const partIds = (milestone: string, headings: Heading[]) => headings.map((h, i) => (i === 0 ? milestone : `${milestone}-${h.id}`))
+
+// The id on Roadmap page `shown` (a language of the Roadmap milestone file `part` belongs to) of
+// the place `id` names in `part`, its top when `id` is empty; an `<a id>` keeps its name.
+export function partAnchor(v: Version, part: Doc, id: string, shown: Doc): string | undefined {
+  const milestone = part.part!.milestone
+  const target = shown.path === part.part!.of ? part : partsOf(v, shown).find((p) => p.part!.milestone === milestone)
+  if (!target) return undefined
+  if (!id) return milestone
+  const at = anchorIn(v, part, id, target)
+  if (at === undefined) return undefined
+  const headings = outline(v, target).headings
+  const index = headings.findIndex((h) => h.id === at)
+  return index < 0 ? at : partIds(milestone, headings)[index]
+}
+
 function plain(node: Nodes): string {
   if (node.type === 'html') return node.value.replace(/<[^>]+>/g, ' ')
   if ('value' in node) return node.value
@@ -178,6 +204,12 @@ export function renderDocument(v: Version, doc: Doc, locale: string): Rendered {
   const edits: { start: number; end: number; text: string }[] = []
 
   const urls = (url: string, display: boolean): Urls | undefined => {
+    // A place in a milestone file itself is on its Roadmap's page, by the page's id for it.
+    if (doc.part && url.startsWith('#')) {
+      const id = partAnchor(v, doc, url.slice(1), v.docs.get(doc.part.of)!)
+      if (id === undefined) problems.push(`${doc.path}: ${url}: no such anchor`)
+      return { html: `#${id ?? url.slice(1)}`, md: url }
+    }
     const target = resolve(v, doc.path, url)
     if (target.kind === 'keep') return undefined
     if (target.kind === 'missing') {
@@ -196,6 +228,11 @@ export function renderDocument(v: Version, doc: Doc, locale: string): Rendered {
       const pageIn = (lang: string) => pageByKey(v, lang, key) as DocPage
       // HTML opens the page in the language being read, Markdown the document in its own language.
       const [read, own] = switchesLanguage(doc, to) ? [pageIn(to.lang), pageIn(to.lang)] : [pageIn(locale), pageIn(doc.lang)]
+      if (to.part) {
+        const id = partAnchor(v, to, fragment.slice(1), read.doc)
+        if (id === undefined) problems.push(`${doc.path}: ${url}: ${read.doc.path} has no anchor for ${fragment}`)
+        return { html: pageHref(v.id, read.locale, read.route) + `#${id ?? to.part.milestone}`, md: site.url + sourceHref(v.id, to) + fragment }
+      }
       return { html: pageHref(v.id, read.locale, read.route) + at(read.doc), md: site.url + sourceHref(v.id, own.doc) + at(own.doc) }
     }
     if (display || (IMAGE.test(target.file) && !target.directory)) {
@@ -231,6 +268,7 @@ export function renderDocument(v: Version, doc: Doc, locale: string): Rendered {
   })
 
   const headings = headingIds(tree)
+  if (doc.part) partIds(doc.part.milestone, headings).forEach((id, i) => (headings[i].id = id))
   let next = 0
   visit(tree, (node) => {
     if (node.type === 'heading') {

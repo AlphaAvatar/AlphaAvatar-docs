@@ -1,5 +1,7 @@
 import { site } from '../site.config'
-import { loadManifest, places, type Doc, type Group, type Manifest, type Section } from './manifest'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { loadManifest, places, roadmapParts, type Doc, type Group, type Manifest, type Section } from './manifest'
 import { snapshots, type Snapshot } from './sources'
 
 // The site's pages for one version and language, derived from that snapshot's manifest only.
@@ -40,7 +42,7 @@ export type Version = {
   source: Snapshot
   manifest: Manifest
   locales: string[]
-  // Public documents by repository path, for link resolution.
+  // Public documents by repository path, for link resolution: a Roadmap's milestone files too.
   docs: Map<string, Doc>
   pages: Map<string, Page[]>
 }
@@ -116,6 +118,9 @@ export function loadVersion(source: Snapshot): Version {
   const langs = new Set(manifest.documents.filter((d) => d.visibility === 'public').map((d) => d.lang))
   const locales = [...Object.keys(site.locales).filter((l) => langs.has(l)), ...[...langs].filter((l) => !(l in site.locales))]
   const docs = new Map(manifest.documents.filter((d) => d.visibility === 'public').map((d) => [d.path, d]))
+  for (const roadmap of [...docs.values()].filter((d) => d.type === 'roadmap' && d.format !== 'html')) {
+    for (const part of roadmapParts(source.root, roadmap)) if (!docs.has(part.path) && existsSync(join(source.root, part.path))) docs.set(part.path, part)
+  }
   const pages = new Map(locales.map((locale) => [locale, buildPages(manifest, locale)]))
   return { id: source.id, label: source.label, source, manifest, locales, docs, pages }
 }
@@ -131,6 +136,9 @@ export const allLocales = () => [...new Set(versions().flatMap((v) => v.locales)
 export const pageOf = (v: Version, locale: string, route: string) => v.pages.get(locale)?.find((p) => p.route === route)
 
 export const pageByKey = (v: Version, locale: string, key: string) => v.pages.get(locale)?.find((p) => p.key === key)
+
+// A Roadmap's milestone files, in its Timeline's order; none for any other document.
+export const partsOf = (v: Version, doc: Doc): Doc[] => [...v.docs.values()].filter((d) => d.part?.of === doc.path)
 
 export const docPages = (v: Version, locale: string) => (v.pages.get(locale) ?? []).filter((p): p is DocPage => p.kind === 'doc')
 
@@ -197,9 +205,14 @@ export const pageHref = (versionId: string, locale: string, route: string) => di
 // A document's own file, the one address every link to it uses: Markdown beside its page; HTML in
 // a directory of its own under /_html, whose index is served at the directory as every page is.
 // The host serves `X.html` at `/X/`, never at `X.html`, so a file beside its page would take the
-// page's address (scripts/check-export.ts).
+// page's address (scripts/check-export.ts). A Roadmap's milestone file is under its page's
+// address, named by its milestone.
 export const sourceHref = (versionId: string, doc: Doc) =>
-  doc.format === 'html' ? `/_html${pageHref(versionId, doc.lang, doc.route)}` : `/${doc.lang}/${versionId}${doc.route}.md`
+  doc.format === 'html'
+    ? `/_html${pageHref(versionId, doc.lang, doc.route)}`
+    : doc.part
+      ? `/${doc.lang}/${versionId}${doc.route}/${doc.part.milestone}.md`
+      : `/${doc.lang}/${versionId}${doc.route}.md`
 
 // The output file an address of this site is written to: a directory's is its index, and each
 // address under /_html is an HTML document's directory.

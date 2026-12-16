@@ -11,7 +11,7 @@ import { homeMarkdown, homeModel } from '../lib/home'
 import { sectionTitle } from '../lib/manifest'
 import { htmlSections, renderDocument } from '../lib/markdown'
 import { roadmapOf } from '../lib/roadmap'
-import { allLocales, assetHref, docPages, homeMarkdownHref, llmsHref, nav, outputFile, pageHref, searchHref, sourceHref, versions, type NavNode } from '../lib/site'
+import { allLocales, assetHref, docPages, homeMarkdownHref, llmsHref, nav, outputFile, pageHref, partsOf, searchHref, sourceHref, versions, type NavNode } from '../lib/site'
 
 const PUBLIC = path.join(process.cwd(), 'public')
 const files = new Map<string, string | { copy: string }>()
@@ -44,9 +44,11 @@ for (const v of versions()) {
   }
 
   for (const locale of v.locales) {
-    // Every page as it is read in this language: its links and anchors must resolve too.
+    // Every page as it is read in this language, a Roadmap's milestone files with it: its links
+    // and anchors must resolve too.
     const pages = docPages(v, locale)
-    for (const p of pages) if (p.doc.format !== 'html') problems.push(...renderDocument(v, p.doc, locale).problems)
+    const filesOf = (p: (typeof pages)[number]) => [p.doc, ...partsOf(v, p.doc)]
+    for (const p of pages) if (p.doc.format !== 'html') for (const doc of filesOf(p)) problems.push(...renderDocument(v, doc, locale).problems)
     // The Roadmap page reads its milestones and items from the source; what it cannot read stops here.
     for (const p of pages) if (p.doc.type === 'roadmap') problems.push(...roadmapOf(v, p.doc, locale).problems)
     try {
@@ -57,7 +59,7 @@ for (const v of versions()) {
 
     // A result names its document, its section and its anchor; the page it opens is in that section.
     const records = pages.flatMap((page) => {
-      const sections = page.doc.format === 'html' ? htmlSections(v, page.doc) : renderDocument(v, page.doc, locale).sections
+      const sections = page.doc.format === 'html' ? htmlSections(v, page.doc) : filesOf(page).flatMap((doc) => renderDocument(v, doc, locale).sections)
       return sections.map((s) => ({
         href: pageHref(v.id, locale, page.route) + (s.anchor ? `#${s.anchor}` : ''),
         id: page.key,

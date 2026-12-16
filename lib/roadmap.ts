@@ -3,17 +3,18 @@ import type { Heading as MdHeading, ListItem, Nodes, PhrasingContent, Root, Root
 import { toString } from 'mdast-util-to-string'
 import { visit } from 'unist-util-visit'
 import { htmlOf, renderDocument, type Heading } from './markdown'
-import type { Doc } from './manifest'
-import type { Version } from './site'
+import { TIMELINE, type Doc } from './manifest'
+import { partsOf, type Version } from './site'
 
-// The Roadmap page's model, read from the same parsed tree as the document's other outputs and by
-// the rules of its "Format" section: the Timeline table lists the milestones; a milestone is an
-// `<a id>` anchor and a `###` heading, its detail bullets (release, summary, …) before the first
-// table, and item tables grouped by `####` area headings; the Areas table names the areas. Text
-// stays the source's, rendered as Markdown. Each milestone's section is also kept whole, with its
-// anchors, as its full plan; whatever the page does not show as a milestone is rendered after
-// the timeline as it is. A table, row or milestone that does not follow the format is a problem,
-// never dropped.
+// The Roadmap page's model, read from the same parsed trees as the documents' other outputs and
+// by the rules of the overview's "Format" section. The overview's Timeline lists the milestones in
+// groups, each a `###` heading and its tables; each milestone is the file its cell links: its `#`
+// heading, its detail bullets (release, summary, …) before the first table, item tables grouped
+// by `##` area headings, then its planning notes, each a `pn-` anchor and a `##` heading. The
+// Areas table names the areas. Text stays the source's, rendered as Markdown. Each milestone's
+// file is also kept whole, its headings two levels down, as its full plan; whatever else the
+// overview holds is rendered after the timeline as it is. A table, row or milestone that does not
+// follow the format is a problem, never dropped.
 
 export const STATUSES = ['proposed', 'planned', 'in-progress', 'implemented', 'done'] as const
 export const RELEASES = ['released', 'in-development', 'planned', 'unscheduled'] as const
@@ -51,12 +52,12 @@ export type Milestone = {
   details: HastRoot
   // The summary bullet's text, else the first detail after the release bullet.
   summary?: HastRoot
-  // The milestone's section as written: anchor, heading, details and item tables.
+  // The milestone's file as written: heading, details, item tables and planning notes.
   plan: HastRoot
   areas: Area[]
 }
 
-// A `##` section of milestones, in document order; its heading's id when the page replaces it.
+// A group of the Timeline, in document order, with its heading's ids.
 export type MilestoneGroup = { heading: Heading; ids: string[]; milestones: string[] }
 
 export type AreaName = { code: string; name: string }
@@ -76,7 +77,6 @@ export type Roadmap = {
   problems: string[]
 }
 
-const TIMELINE = ['Milestone|Version|Theme|Release|Released|Release notes', '里程碑|版本|主题|发布|发布日期|Release 文档']
 const ITEMS = ['ID|Item|Status|Priority|Date|Notes', 'ID|事项|状态|优先级|日期|说明']
 const AREAS = ['Code|Area|Scope', '代码|领域|范围']
 // Detail bullets by their bold label, in each language.
@@ -152,15 +152,19 @@ function firstLink(cell: TableCell): string | undefined {
   return href
 }
 
-export function parseRoadmap(tree: Root, where: string): Roadmap {
+// A milestone's own file, rendered for the page: its tree, and its path for problems.
+export type MilestoneFile = { tree: Root; where: string }
+
+export function parseRoadmap(tree: Root, where: string, fileOf: (milestone: string) => MilestoneFile | undefined): Roadmap {
   const problems: string[] = []
   // Returns no rows, for the row parsers.
-  const problem = (node: Nodes | undefined, message: string): [] => {
-    problems.push(`${where}:${node?.position?.start.line ?? ''} ${message}`)
+  const problem = (node: Nodes | undefined, message: string, file = where): [] => {
+    problems.push(`${file}:${node?.position?.start.line ?? ''} ${message}`)
     return []
   }
-  const definitions = tree.children.filter((n) => n.type === 'definition')
-  const html = (nodes: RootContent[]) => htmlOf([...nodes, ...definitions])
+  const definitionsOf = (root: Root) => root.children.filter((n) => n.type === 'definition')
+  const definitions = definitionsOf(tree)
+  const html = (nodes: RootContent[], defs = definitions) => htmlOf([...nodes, ...defs])
   const inline = (nodes: PhrasingContent[]): HastRoot => {
     const p = htmlOf([{ type: 'paragraph', children: nodes }]).children.find((c): c is Element => c.type === 'element')
     return { type: 'root', children: p?.children ?? [] }
@@ -203,19 +207,20 @@ export function parseRoadmap(tree: Root, where: string): Roadmap {
     })
 
   const seen = new Set<string>()
-  const itemRows = (table: Table, milestone: string, anchor: string): Item[] =>
+  const itemRows = (table: Table, milestone: string, anchor: string, file: string): Item[] =>
     table.children.slice(1).flatMap((row) => {
       const cells = row.children
-      if (cells.length !== 6) return problem(row, `${milestone}: item row has ${cells.length} cells, not 6`)
+      const fail = (message: string) => problem(row, message, file)
+      if (cells.length !== 6) return fail(`${milestone}: item row has ${cells.length} cells, not 6`)
       const [id, item, status, priority, date, notes] = cells.map(text)
       const area = ITEM_ID.exec(id)?.[1]
-      if (!area) return problem(row, `${milestone}: item ID ${id} is not <AREA>-<NN>`)
-      if (seen.has(id)) return problem(row, `${milestone}: item ${id} appears twice`)
+      if (!area) return fail(`${milestone}: item ID ${id} is not <AREA>-<NN>`)
+      if (seen.has(id)) return fail(`${milestone}: item ${id} appears twice`)
       seen.add(id)
-      if (!item) return problem(row, `${id} has no text`)
-      if (!(STATUSES as readonly string[]).includes(status)) return problem(row, `${id}: status ${status} is not one of ${STATUSES.join(', ')}`)
-      if (priority !== NONE && !PRIORITIES.includes(priority)) return problem(row, `${id}: priority ${priority} is not 🔸, 🔹 or —`)
-      if (date !== NONE && !DATE.test(date)) return problem(row, `${id}: date ${date} is not a date, a range or —`)
+      if (!item) return fail(`${id} has no text`)
+      if (!(STATUSES as readonly string[]).includes(status)) return fail(`${id}: status ${status} is not one of ${STATUSES.join(', ')}`)
+      if (priority !== NONE && !PRIORITIES.includes(priority)) return fail(`${id}: priority ${priority} is not 🔸, 🔹 or —`)
+      if (date !== NONE && !DATE.test(date)) return fail(`${id}: date ${date} is not a date, a range or —`)
       const parts = titled(cells[1].children)
       return [
         {
@@ -232,95 +237,109 @@ export function parseRoadmap(tree: Root, where: string): Roadmap {
       ]
     })
 
-  // A milestone: details until its first table, then item tables under optional area headings.
-  const milestoneOf = (row: Row, unit: Section): Milestone => {
-    const heading = headingOf(unit.heading!)
-    const [first, ...areaSections] = split(unit.body, 4)
+  // A milestone's file: details until its first table, item tables under optional area headings,
+  // then planning notes, which only its full plan shows.
+  const milestoneOf = (row: Row, file: MilestoneFile): Milestone | undefined => {
+    const nodes = file.tree.children.filter((n) => n.type !== 'definition')
+    const top = nodes[0]
+    if (top?.type !== 'heading' || top.depth !== 1) {
+      problem(top, `${row.id}: its file does not start with a \`#\` heading`, file.where)
+      return
+    }
+    const [first, ...subsections] = split(nodes.slice(1), 2)
     const details: RootContent[] = []
     const areas: Area[] = []
-    const take = (nodes: RootContent[], area: () => Area) => {
-      for (const node of nodes) {
-        if (node.type === 'table' && ITEMS.includes(header(node))) area().items.push(...itemRows(node, row.id, area().heading?.id || row.id))
+    const take = (body: RootContent[], area: () => Area) => {
+      for (const node of body) {
+        if (node.type === 'table' && ITEMS.includes(header(node))) area().items.push(...itemRows(node, row.id, area().heading?.id || row.id, file.where))
         else if (!areas.length) details.push(node)
-        else problem(node, `${row.id}: ${node.type === 'table' ? 'a table that is not an item table' : `${node.type} between item tables`}`)
+        else problem(node, `${row.id}: ${node.type === 'table' ? 'a table that is not an item table' : `${node.type} between item tables`}`, file.where)
       }
     }
     take(first.body, () => {
       if (!areas.length) areas.push({ anchors: [], items: [] })
       return areas[0]
     })
-    for (const s of areaSections) {
+    let notes = false
+    for (const s of subsections) {
+      if (s.anchors.some((a) => a.startsWith('pn-'))) {
+        notes = true
+        for (const node of s.body) if (node.type === 'table' && ITEMS.includes(header(node))) problem(node, `${row.id}: an item table in a planning note`, file.where)
+        continue
+      }
+      if (notes) problem(s.heading, `${row.id}: an area heading after the planning notes`, file.where)
       const area: Area = { heading: headingOf(s.heading!), anchors: s.anchors, items: [] }
       areas.push(area)
       take(s.body, () => area)
     }
+
     const bullets = details.flatMap((n) => (n.type === 'list' ? n.children.map(labelled) : []))
     const own = bullets.find((b) => b.label && SUMMARY_LABEL.test(b.label))
     const other = bullets.find((b) => !b.label || !(RELEASE_LABEL.test(b.label) || SUMMARY_LABEL.test(b.label)))
     const summary = own ? own.rest : other?.all
+    // On the page a milestone is a section of the Roadmap: its file's headings two levels down.
+    const plan = nodes.map((n) => (n.type === 'heading' ? { ...n, depth: Math.min(n.depth + 2, 6) as MdHeading['depth'] } : n))
+    const heading = { ...headingOf(top), depth: 3 }
     return {
       ...row,
-      anchors: unit.anchors.filter((a) => a !== row.id),
+      anchors: [],
       heading,
       label: heading.text.split(' · ')[0],
-      details: html(details),
+      details: html(details, definitionsOf(file.tree)),
       summary: summary?.length ? inline(summary) : undefined,
-      plan: html(unit.nodes),
+      plan: html(plan, definitionsOf(file.tree)),
       areas,
     }
   }
 
-  // Sections whose content is only the Timeline table and milestones are replaced by the timeline,
-  // which takes their headings' ids; any other content stays, under its heading.
+  // The Timeline section is replaced by the timeline, which takes its ids, each of its groups by
+  // that group's cards; any other section stays, under its heading.
+  const isTimeline = (node: RootContent): node is Table => node.type === 'table' && TIMELINE.includes(header(node))
   let rows: Row[] | undefined
-  let timelineHeading = ''
-  const timelineIds: string[] = []
-  const units = new Map<string, Section>()
+  let timeline = { heading: '', ids: [] as string[] }
   const groups: MilestoneGroup[] = []
   for (const section of sections) {
-    const [own, ...subsections] = split(section.body, 3)
-    const kept: RootContent[] = []
-    let replaced = false
-    for (const node of own.body) {
-      if (node.type !== 'table' || !TIMELINE.includes(header(node))) {
-        kept.push(node)
-      } else if (rows) {
-        problem(node, 'has a second Timeline table')
-      } else {
-        rows = timelineRows(node)
-        timelineHeading = text(section.heading!)
-        replaced = true
-      }
+    if (!section.body.some(isTimeline)) {
+      rest.push(...section.nodes)
+      continue
     }
-    const found: string[] = []
-    for (const sub of subsections) {
-      const id = sub.anchors.find((a) => MILESTONE.test(a))
-      if (!id) {
-        kept.push(...sub.nodes)
-      } else if (units.has(id)) {
-        problem(sub.heading, `milestone ${id} has a second section`)
-      } else {
-        units.set(id, sub)
-        found.push(id)
-        replaced = true
-      }
+    if (rows) {
+      problem(section.heading, 'has a second Timeline section')
+      continue
     }
-    // A section left with nothing of its own gives its ids to what replaces it: the Timeline's to
-    // the timeline, a milestone section's to its group of cards.
-    const empty = replaced && !kept.length
+    rows = []
     const heading = headingOf(section.heading!)
-    if (found.length) groups.push({ heading, ids: empty ? [...section.anchors, heading.id] : [], milestones: found })
-    else if (empty) timelineIds.push(...section.anchors, heading.id)
-    if (!empty) rest.push(...section.nodes.slice(0, section.nodes.length - section.body.length), ...kept)
+    timeline = { heading: heading.text, ids: [...section.anchors, heading.id] }
+    const [own, ...subsections] = split(section.body, 3)
+    for (const node of own.body) problem(node, isTimeline(node) ? 'a Timeline table is not under a `###` group heading' : `${node.type} in the Timeline before its first group`)
+    for (const sub of subsections) {
+      const group = headingOf(sub.heading!)
+      const ids: string[] = []
+      for (const node of sub.body) {
+        if (!isTimeline(node)) {
+          problem(node, `${node.type} in Timeline group ${group.text}`)
+          continue
+        }
+        for (const row of timelineRows(node)) {
+          rows.push(row)
+          ids.push(row.id)
+        }
+      }
+      groups.push({ heading: group, ids: [...sub.anchors, group.id], milestones: ids })
+    }
   }
   if (!rows) problem(undefined, 'has no Timeline table')
-  for (const [id, unit] of units) if (!rows?.some((r) => r.id === id)) problem(unit.heading, `milestone ${id} is not in the Timeline`)
 
+  const named = new Set<string>()
   const milestones = (rows ?? []).flatMap((row) => {
-    const unit = units.get(row.id)
-    if (!unit) return problem(undefined, `Timeline milestone ${row.id} has no section`)
-    return [milestoneOf(row, unit)]
+    if (named.has(row.id)) return problem(undefined, `Timeline milestone ${row.id} repeats`)
+    named.add(row.id)
+    const file = fileOf(row.id)
+    if (!file) return problem(undefined, `Timeline milestone ${row.id} links no milestone file`)
+    const milestone = milestoneOf(row, file)
+    return milestone ? [milestone] : []
   })
+  for (const group of groups) group.milestones = group.milestones.filter((id) => milestones.some((m) => m.id === id))
 
   const areas: AreaName[] = []
   visit(tree, 'table', (table: Table) => {
@@ -332,7 +351,7 @@ export function parseRoadmap(tree: Root, where: string): Roadmap {
     title: at < 0 ? undefined : headingOf(tree.children[at] as MdHeading),
     preamble: html(preamble),
     lead: lead && html([lead]),
-    timeline: { heading: timelineHeading, ids: timelineIds },
+    timeline,
     milestones,
     groups,
     areas,
@@ -343,10 +362,17 @@ export function parseRoadmap(tree: Root, where: string): Roadmap {
 
 const cache = new Map<string, Roadmap>()
 
-// `locale` is the language the page is read in, as for renderDocument.
+// `locale` is the language the page is read in, as for renderDocument; so are its milestone files.
 export function roadmapOf(v: Version, doc: Doc, locale: string): Roadmap {
   const key = `${v.id}|${locale}|${doc.path}`
   let roadmap = cache.get(key)
-  if (!roadmap) cache.set(key, (roadmap = parseRoadmap(renderDocument(v, doc, locale).tree, doc.path)))
+  if (!roadmap) {
+    const parts = partsOf(v, doc)
+    const fileOf = (milestone: string): MilestoneFile | undefined => {
+      const part = parts.find((p) => p.part!.milestone === milestone)
+      return part && { tree: renderDocument(v, part, locale).tree, where: part.path }
+    }
+    cache.set(key, (roadmap = parseRoadmap(renderDocument(v, doc, locale).tree, doc.path, fileOf)))
+  }
   return roadmap
 }

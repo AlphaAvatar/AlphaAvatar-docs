@@ -16,6 +16,8 @@ export function RoadmapArticle({ v, page }: { v: Version; page: DocPage }) {
   const t = strings(locale)
   const r = roadmapOf(v, doc, locale)
   const lang = doc.lang === locale ? undefined : doc.lang
+  // The Roadmap is its overview's directory: the overview and a file per milestone.
+  const source = doc.path.replace(/[^/]+$/, '')
   const md = (hast?: Root) => hast && <Markdown hast={hast} locale={locale} />
   const areaName = new Map(r.areas.map((a) => [a.code, a.name]))
   const byId = new Map(r.milestones.map((m) => [m.id, m]))
@@ -74,7 +76,7 @@ export function RoadmapArticle({ v, page }: { v: Version; page: DocPage }) {
               {r.lead && <div className="roadmap-lead">{md(r.lead)}</div>}
             </>
           }
-          source={doc.path}
+          source={source}
           verified={t.verified(v.source.ref, v.source.sha.slice(0, 7), v.source.committed.slice(0, 10))}
           timeline={r.timeline}
           groups={r.groups.map((g) => ({ title: g.heading.text, ids: g.ids, milestones: g.milestones.map(view) }))}
@@ -85,7 +87,7 @@ export function RoadmapArticle({ v, page }: { v: Version; page: DocPage }) {
         />
         <hr className="divider" />
         <Pager v={v} page={page} />
-        <p className="meta">{t.roadmapFrom(doc.path)}</p>
+        <p className="meta">{t.roadmapFrom(source)}</p>
         <hr className="divider" />
         <SourceLinks v={v} page={page} />
       </article>

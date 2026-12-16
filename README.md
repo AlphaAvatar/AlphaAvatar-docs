@@ -163,15 +163,21 @@ repository links, `search.json` and `llms.txt`.
   version does not publish it, the reader stays on the current page and is told.
 - **Roadmap.** The page of a `type: roadmap` document reads its milestones, items and areas from
   the same parse as its other outputs, by the rules of the Roadmap's own "Format" section
-  (`lib/roadmap.ts`). It shows one view at a time (`components/timeline.tsx`):
+  (`lib/roadmap.ts`). The document is an overview whose grouped Timeline links one file per
+  milestone (`docs/ROADMAP/<milestone>/README.md`); those files have no manifest entry, are found
+  from the Timeline (`roadmapParts` in `lib/manifest.ts`) and published on the overview's page,
+  each also as Markdown under the page's address (`roadmap/<milestone>.md`). On the page a
+  milestone file's `#` heading has the milestone's id and its other headings the milestone and
+  their own id, so links into a milestone file, and the language menu, land on the same place.
+  It shows one view at a time (`components/timeline.tsx`):
   - the timeline: a compact card per milestone (title, summary bullet, release state and date,
     item counts), grouped and ordered as the document groups them, items listed on expanding;
   - results: the items meeting three independent filters, combined (target version, category
     from the Areas table, status); choices come from the snapshot, and a draft changes nothing
     until applied;
-  - a milestone's full plan: its section as written, chosen by the URL's anchor (the source's
-    own anchors, so links into the Roadmap open the right plan; an anchor no plan holds
-    chooses none);
+  - a milestone's full plan: its file as written, with its planning notes, chosen by the URL's
+    anchor (so links into the Roadmap open the right plan; an anchor no plan holds chooses
+    none);
   - an item's details, over the others.
   Filters, expanded milestones and the open item live in the URL (`lib/roadmap-view.ts`);
   leaving the timeline for details or a plan keeps its scroll position and focus to come back
